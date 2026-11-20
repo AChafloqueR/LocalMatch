@@ -5,6 +5,9 @@ import os
 import re
 import secrets
 
+from dotenv import load_dotenv
+load_dotenv()
+
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -432,9 +435,15 @@ def delete_candidate(request: Request, cid: int, user=Depends(require("reclutado
 
 
 @app.get("/candidates/{cid}/original")
-def candidate_original(cid: int, user=Depends(require("reclutador"))):
+def candidate_original(cid: int, user=Depends(require("reclutador", "jefe"))):
     with get_db() as db:
-        c = db.execute("SELECT * FROM candidates WHERE id=?", (cid,)).fetchone()
+        if user["role"] == "reclutador":
+            c = _own_candidate(db, cid, user)
+        else:
+            c = db.execute("SELECT c.* FROM candidates c JOIN vacancies v ON v.id=c.vacancy_id WHERE c.id=? AND c.shortlisted=1 AND v.boss_id=?",
+                           (cid, user["id"])).fetchone()
+            if not c:
+                raise HTTPException(404, "Candidato no encontrado.")
         if c["original_file"] is None:
             raise HTTPException(404, "No hay archivo original disponible.")
         return Response(c["original_file"], media_type=c["original_mime"] or "application/octet-stream",

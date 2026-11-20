@@ -47,8 +47,10 @@ def main():
                      "Analizar datos de ventas y logística, construir reportes y tableros para la gerencia.",
                      "SQL, Excel, Power BI", "Python, ERP, inglés", 1, owner["id"], boss["id"], empresa, 1))
                 for f in sorted(Path("samples").glob("*.txt")):
-                    db.execute("INSERT INTO candidates(vacancy_id,filename,redacted_text) VALUES(?,?,?)",
-                               (vid, f.name, redact(extract_text(f.name, f.read_bytes()))))
+                    data = f.read_bytes()
+                    text = extract_text(f.name, data)
+                    db.execute("INSERT INTO candidates(vacancy_id,filename,redacted_text,original_file,original_mime) VALUES(?,?,?,?,?)",
+                               (vid, f.name, redact(text), data, "text/plain"))
     if creds:
         print("\nUsuarios creados (guarda estas contraseñas, no se vuelven a mostrar):")
         for e, p, r in creds:
