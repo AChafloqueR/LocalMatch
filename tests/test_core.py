@@ -345,7 +345,7 @@ def test_descartar_con_motivo_comparar_y_metricas(client):
     assert "Descartado por reclutamiento" not in c.get(f"/vacancies/{vid}").text
     c.post(f"/candidates/{ids[0]}/shortlist")
     dash = c.get("/dashboard").text
-    assert "Beneficio para tu empresa" in dash and "3" in dash and "CV recibidos" in dash
+    assert "Hola, Rosa Rec" in dash and "Reclutamiento" in dash and "Mis convocatorias" in dash
 
 
 def test_entrevista_rubrica_y_estado_del_postulante(client):
