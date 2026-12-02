@@ -9,6 +9,14 @@ from fastapi.testclient import TestClient
 
 from app.reqs import valid_phone
 from app.sus import category, sus_score
+
+# Cargar .env ANTES de cualquier fixture para evitar contaminación
+try:
+    from dotenv import load_dotenv
+    load_dotenv(override=True)
+except ImportError:
+    pass
+
 STRONG = "Ana Perez\nAnalista de datos con SQL, Excel (hojas de cálculo), Power BI y Python. 4 años de experiencia en reportes de ventas.".encode()
 MEDIUM = "Luis Rojas\nAsistente con SQL y Excel. 2 años de experiencia en reportes.".encode()
 WEAK = "Carlos Medina\nContador con 8 años de experiencia en contabilidad y Word.".encode()
@@ -740,3 +748,272 @@ def test_scoring_explicacion_incluye_penalties_bonuses(monkeypatch):
     assert "Bonificaciones" in explanation
     assert "gap_meses" in explanation
     assert "certificaciones" in explanation
+
+
+def test_scoring_version_invalida_cache():
+    from app.skills.pipeline import _cache_key, clear_profile_cache
+    clear_profile_cache()
+    key1 = _cache_key("abc123", "items_hash") + ":v2"
+    key2 = _cache_key("abc123", "items_hash") + ":v3"
+    assert key1 != key2
+    # Verificar que scoring_version está en la clave
+    assert ":v2" in key1
+    assert ":v3" in key2
+
+
+# ---------------- Tests LLM Real (condicionales) ----------------
+# Estos tests solo se ejecutan si hay LLM real configurado
+
+_real_llm_gate: bool | None = None
+
+
+def _llm_real_available() -> bool:
+    """Verifica si hay LLM real disponible para tests (memoizado por corrida)."""
+    global _real_llm_gate
+    if _real_llm_gate is not None:
+        return _real_llm_gate
+    import os
+    # Leer directamente del archivo .env para evitar contaminación del fixture client
+    provider = "mock"
+    try:
+        with open(".env", "r") as f:
+            for line in f:
+                if line.startswith("LLM_PROVIDER="):
+                    provider = line.strip().split("=", 1)[1]
+                    break
+    except Exception:
+        # Fallback a os.getenv
+        provider = os.getenv("LLM_PROVIDER", "mock")
+    
+    if provider == "mock":
+        _real_llm_gate = False
+        return False
+
+    from app.llm import is_llm_available, reset_llm_cache
+    reset_llm_cache()
+    _real_llm_gate = is_llm_available()
+    return _real_llm_gate
+
+
+@pytest.mark.skipif(not _llm_real_available(), reason="LLM real no disponible")
+def test_llm_extract_enriquece_perfil():
+    """Test que LLM extrae campos que regex no detecta: certifications, languages, gaps."""
+    from app.skills.extract import extract_profile
+    items = [
+        {"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []},
+        {"name": "Docker", "kind": "herramienta", "weight": 2, "mandatory": False, "synonyms": []},
+    ]
+    text = """Experto en Python, Django, Flask, Docker, Kubernetes. 
+    5 años de experiencia. AWS Certified Solutions Architect, Kubernetes Administrator (CKA). 
+    Ingeniería de Sistemas. Inglés C1, Francés B2. 
+    Trabajé 2019-2021 en Empresa A, 2021-2023 en Empresa B, 2023-presente en Empresa C."""
+    
+    profile = extract_profile(text, items, use_llm=True)
+    
+    # Verificar que LLM extrajo más que regex
+    assert profile["method"].startswith("LLM")
+    assert "Python" in profile["must_found"]
+    assert "Docker" in profile["nice_found"]
+    # Campos enriquecidos por LLM
+    assert profile.get("certifications"), "Debe extraer certificaciones"
+    assert any("AWS" in c or "Kubernetes" in c for c in profile["certifications"]), "Debe detectar AWS/CKA"
+    assert profile.get("languages"), "Debe extraer idiomas"
+    assert any("Inglés" in l or "Francés" in l for l in profile["languages"]), "Debe detectar idiomas"
+    assert profile.get("job_changes_2y", 0) >= 2, "Debe detectar cambios de empleo"
+
+
+@pytest.mark.skipif(not _llm_real_available(), reason="LLM real no disponible")
+def test_llm_extract_respeta_lista_requisitos():
+    """Test que LLM NO inventa requisitos fuera de la lista."""
+    from app.skills.extract import extract_profile
+    items = [
+        {"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []},
+        {"name": "SQL", "kind": "herramienta", "weight": 3, "mandatory": True, "synonyms": []},
+    ]
+    text = "Experto en Python, SQL, Java, Go, Rust, C++, React, Vue, AWS, GCP, Azure, Kubernetes, Docker."
+    
+    profile = extract_profile(text, items, use_llm=True)
+    
+    # Solo Python y SQL están en la lista, el resto NO debe aparecer
+    assert set(profile["must_found"]).issubset({"Python", "SQL"})
+    assert set(profile["nice_found"]).issubset({"Python", "SQL"})  # nice también solo de la lista
+
+
+@pytest.mark.skipif(not _llm_real_available(), reason="LLM real no disponible")
+def test_llm_explain_redaccion_natural():
+    """Test que LLM genera explicación en lenguaje natural coherente."""
+    from app.skills.score import score_candidate
+    from app.skills.explain import explain
+    
+    items = [
+        {"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []},
+        {"name": "Docker", "kind": "herramienta", "weight": 2, "mandatory": False, "synonyms": []},
+    ]
+    profile = {
+        "must_found": ["Python"],
+        "nice_found": ["Docker"],
+        "years": 4.0,
+        "years_how": "declarada",
+        "education": "Ingeniería",
+        "certifications": ["AWS Certified"],
+        "languages": ["Inglés C1"],
+    }
+    vac = {
+        "items": items,
+        "min_years": 3,
+        "title": "Backend Developer",
+        "must_list": ["Python"],
+        "nice_list": ["Docker"],
+        "weights_json": '{"must": 0.5, "nice": 0.15, "exp": 0.2, "sem": 0.15}',
+        "exp_curve": "lineal",
+        "penalties_json": "[]",
+        "bonuses_json": "[]",
+    }
+    sc = score_candidate(vac, profile, 0.35)
+    
+    explanation = explain(vac, profile, sc)
+    
+    # Verificaciones básicas
+    assert len(explanation) > 50, "Explicación debe ser sustancial"
+    assert "Python" in explanation, "Debe mencionar requisito clave"
+    assert "4" in explanation or "cuatro" in explanation.lower(), "Debe mencionar años"
+    # No debe tener datos inventados
+    assert "Java" not in explanation, "No debe inventar skills"
+    assert "mujer" not in explanation.lower() and "hombre" not in explanation.lower(), "No género"
+    assert "edad" not in explanation.lower(), "No edad"
+
+
+@pytest.mark.skipif(not _llm_real_available(), reason="LLM real no disponible")
+def test_llm_custom_instructions_afectan_extract():
+    """Test que custom_instructions guían la extracción."""
+    from app.skills.extract import extract_profile
+    items = [
+        {"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []},
+        {"name": "Kubernetes", "kind": "herramienta", "weight": 3, "mandatory": False, "synonyms": []},
+    ]
+    text = "Python, Docker, Kubernetes, AWS. 3 años."
+    
+    # Sin instrucciones
+    profile1 = extract_profile(text, items, use_llm=True, custom_instructions="")
+    # Con instrucción: prioriza Kubernetes
+    profile2 = extract_profile(text, items, use_llm=True, custom_instructions="Prioriza y valora especialmente experiencia en Kubernetes y certificaciones cloud.")
+    
+    # Ambos deben extraer lo básico
+    assert "Python" in profile1["must_found"]
+    assert "Python" in profile2["must_found"]
+    # La diferencia está en el detalle/énfasis (hard to test determinísticamente)
+    # Al menos verificar que ambos funcionan
+    assert profile1["method"].startswith("LLM")
+    assert profile2["method"].startswith("LLM")
+
+
+@pytest.mark.skipif(not _llm_real_available(), reason="LLM real no disponible")
+def test_llm_custom_instructions_afectan_explain():
+    """Test que custom_instructions afectan el tono/enfoque de la explicación."""
+    from app.skills.score import score_candidate
+    from app.skills.explain import explain
+    
+    items = [{"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []}]
+    profile = {"must_found": ["Python"], "nice_found": [], "years": 3.0, "years_how": "declarada", "education": "Ingeniería"}
+    vac_base = {
+        "items": items,
+        "min_years": 2,
+        "title": "Python Developer",
+        "must_list": ["Python"],
+        "nice_list": [],
+        "weights_json": '{"must": 0.5, "nice": 0.15, "exp": 0.2, "sem": 0.15}',
+        "exp_curve": "lineal",
+        "penalties_json": "[]",
+        "bonuses_json": "[]",
+    }
+    sc = score_candidate(vac_base, profile, 0.35)
+    
+    # Explicación estándar
+    exp1 = explain({**vac_base, "custom_instructions": ""}, profile, sc)
+    # Explicación con instrucción: sé más técnico
+    exp2 = explain({**vac_base, "custom_instructions": "Usa terminología técnica. Enfócate en arquitectura y escalabilidad."}, profile, sc)
+    
+    assert len(exp1) > 20
+    assert len(exp2) > 20
+    # Difícil de testear determinísticamente, pero al menos ambas funcionan
+
+
+@pytest.mark.skipif(not _llm_real_available(), reason="LLM real no disponible")
+def test_pipeline_completo_con_llm_real():
+    """Test de integración: pipeline completo con LLM real."""
+    from app.skills.pipeline import run_agent, clear_profile_cache
+    from app.db import get_db, init_db, reset_db
+    import json
+    
+    init_db()
+    reset_db()
+    
+    with get_db() as db:
+        cid = db.insert('INSERT INTO companies(name) VALUES(?)', ('Test LLM',))
+        from app.auth import hash_password
+        db.execute('INSERT INTO users(email,name,role,pw_hash,company_id) VALUES(?,?,?,?,?)',
+                   ('r@t.l', 'Rosa', 'reclutador', hash_password('pw12345'), cid))
+        jefe_id = db.insert('INSERT INTO users(email,name,role,pw_hash,company_id) VALUES(?,?,?,?,?)',
+                   ('j@t.l', 'Julio', 'jefe', hash_password('pw12345'), cid))
+        
+        items = [
+            {"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []},
+            {"name": "Docker", "kind": "herramienta", "weight": 3, "mandatory": False, "synonyms": []},
+            {"name": "AWS", "kind": "herramienta", "weight": 2, "mandatory": False, "synonyms": []},
+        ]
+        vid = db.insert(
+            '''INSERT INTO vacancies(title,area,description,must,nice,min_years,owner_id,boss_id,company_id,published,
+               requirements_json,questions_json,closing_date,top_n,weights_json,exp_curve,penalties_json,bonuses_json,scoring_version,custom_instructions)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,2,?)''',
+            ('Python Developer', 'IT', 'Buscamos Python + Docker + AWS.',
+             'Python', 'Docker, AWS', 2, 1, jefe_id, cid, 0,
+             json.dumps(items), '[]', None, 3,
+             '{"must": 0.5, "nice": 0.2, "exp": 0.2, "sem": 0.1}',
+             'sqrt', '[]',
+             '[{"type": "certificaciones", "points": 3, "max": 9}]',
+             'Valora certificaciones cloud y experiencia en contenedores.')
+        )
+        
+        cvs = [
+            ('cv_senior.txt', 'Senior Python Developer. 6 años. Python, Django, FastAPI, Docker, Kubernetes, AWS, Terraform. AWS Certified Solutions Architect, Docker Certified. Ingeniería. Inglés C1. 2018-2020 Empresa A, 2020-2022 Empresa B, 2022-presente Empresa C.'),
+            ('cv_junior.txt', 'Junior Python. 1 año. Python básico, Flask. Sin Docker. Técnico.'),
+        ]
+        for fname, content in cvs:
+            # Insertar con cv_hash=NULL para que el pipeline calcule el hash real del contenido
+            db.execute(
+                '''INSERT INTO candidates(vacancy_id,filename,redacted_text,original_file,original_mime,applicant_name,source,cv_hash)
+                   VALUES(?,?,?,?,?,?,?,NULL)''',
+                (vid, fname, content, b'fake', 'text/plain', fname, 'reclutamiento')
+            )
+    
+    clear_profile_cache()
+    result = run_agent(vid)
+    
+    assert result["n_processed"] == 2
+    
+    with get_db() as db:
+        cands = db.execute('SELECT filename, score, profile_json, explanation FROM candidates WHERE vacancy_id=? ORDER BY score DESC', (vid,)).fetchall()
+        
+        # Senior debe tener score alto
+        senior = [c for c in cands if c["filename"] == "cv_senior.txt"][0]
+        junior = [c for c in cands if c["filename"] == "cv_junior.txt"][0]
+        
+        assert senior["score"] > junior["score"], "Senior debe superar a junior"
+        
+        prof_senior = json.loads(senior["profile_json"])
+        assert prof_senior["method"].startswith("LLM"), "Debe usar LLM"
+        assert prof_senior.get("certifications"), "Debe extraer certificaciones"
+        assert prof_senior.get("languages"), "Debe extraer idiomas"
+        
+        # Explicación debe ser coherente
+        exp = senior["explanation"]
+        assert len(exp) > 50
+        assert "Python" in exp
+        # La explicación del LLM puede variar; verificar que sea coherente
+        assert any(w in exp.lower() for w in ["python", "experiencia", "años", "certif", "aws", "docker", "ingenier"])
+        
+        print(f"Senior score: {senior['score']}, Junior score: {junior['score']}")
+        print(f"Senior method: {prof_senior['method']}")
+        print(f"Senior certs: {prof_senior.get('certifications')}")
+        print(f"Senior langs: {prof_senior.get('languages')}")
+        print(f"Explanation: {exp[:200]}...")

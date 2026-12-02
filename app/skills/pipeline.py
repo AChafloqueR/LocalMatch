@@ -36,6 +36,11 @@ def vacancy_dict(row) -> dict:
     return d
 
 
+def _instructions_hash(instructions: str) -> str:
+    """Hash simple de instrucciones para cache key."""
+    return hashlib.sha256((instructions or "").encode()).hexdigest()[:8]
+
+
 def _items_hash(items: list) -> str:
     """Hash simple de los items para detectar cambios de vacante."""
     return "|".join(sorted(i["name"] for i in items))
@@ -87,15 +92,20 @@ def run_agent(vacancy_id: int) -> dict:
         n_candidates = len(cands)
         skipped = []
         
+        # Incluir custom_instructions en la clave de caché
+        inst_h = _instructions_hash(vac.get("custom_instructions", ""))
+        
         for c, sim, chash in zip(cands, sims, content_hashes):
-            c_key = _cache_key(chash, items_h)
+            # Incluir scoring_version e instrucciones en la clave de caché
+            c_key = _cache_key(chash, items_h) + f":v{vac['scoring_version']}:i{inst_h}"
             
-            # Reutilizar perfil en caché si el contenido original e items son iguales
+            # Reutilizar perfil en caché si el contenido original, items, versión de scoring e instrucciones son iguales
             if c_key in _cached_profiles:
                 prof = _cached_profiles[c_key]
                 use_cache = True
             else:
-                prof = extract_profile(redacted_texts[n_processed], vac["items"], use_llm=llm.provider() != "mock")
+                # Pasar texto completo; extract_profile hará truncación interna para LLM (~150 chars)
+                prof = extract_profile(redacted_texts[n_processed], vac["items"], use_llm=llm.provider() != "mock", custom_instructions=vac.get("custom_instructions", ""))
                 _cached_profiles[c_key] = prof
                 use_cache = False
             
