@@ -13,7 +13,23 @@ services:
       - key: HTTPS_ONLY
         value: "1"
       - key: LLM_PROVIDER
-        value: mock
+        value: mock  # opciones: mock, ollama, anthropic, openai, nvidia
+      - key: OPENAI_API_KEY        # para LLM_PROVIDER=openai
+        sync: false
+      - key: OPENAI_MODEL          # opcional, default: gpt-4o-mini
+        value: "gpt-4o-mini"
+      - key: ANTHROPIC_API_KEY     # para LLM_PROVIDER=anthropic
+        sync: false
+      - key: ANTHROPIC_MODEL       # opcional, default: claude-sonnet-5-5
+        value: "claude-sonnet-5-5"
+      - key: NVIDIA_API_KEY        # para LLM_PROVIDER=nvidia
+        sync: false
+      - key: NVIDIA_MODEL          # opcional, default: nvidia/nemotron-3.5-super-vl-120b-a12b
+        value: "nvidia/nemotron-3.5-super-vl-120b-a12b"
+      - key: OLLAMA_URL            # para LLM_PROVIDER=ollama
+        value: "http://localhost:11434"
+      - key: OLLAMA_MODEL          # opcional, default: llama3.1:8b
+        value: "llama3.1:8b"
       - key: DATABASE_URL          # cadena de conexión de Postgres (Supabase o Neon)
         sync: false
       - key: ADMIN_EMAIL           # correo del usuario de investigación
