@@ -20,6 +20,8 @@ COLUMNS = [
     ("vacancies", "status", "TEXT NOT NULL DEFAULT 'abierta'"), ("vacancies", "company_id", "INTEGER"),
     ("vacancies", "published", "INTEGER NOT NULL DEFAULT 0"), ("vacancies", "requirements_json", "TEXT"),
     ("vacancies", "questions_json", "TEXT"), ("vacancies", "closing_date", "TEXT"), ("vacancies", "top_n", "INTEGER NOT NULL DEFAULT 5"),
+    ("vacancies", "weights_json", "TEXT"), ("vacancies", "exp_curve", "TEXT NOT NULL DEFAULT 'lineal'"), ("vacancies", "penalties_json", "TEXT"), ("vacancies", "bonuses_json", "TEXT"), ("vacancies", "scoring_version", "INTEGER NOT NULL DEFAULT 2"),
+    ("vacancies", "custom_instructions", "TEXT"),
     ("candidates", "applicant_name", "TEXT"), ("candidates", "applicant_email", "TEXT"), ("candidates", "applicant_phone", "TEXT"),
     ("candidates", "tracking_code", "TEXT"), ("candidates", "consent_at", "TIMESTAMP"), ("candidates", "source", "TEXT NOT NULL DEFAULT 'reclutamiento'"),
     ("candidates", "user_id", "INTEGER"), ("candidates", "applicant_district", "TEXT"), ("candidates", "exp_role", "TEXT"),

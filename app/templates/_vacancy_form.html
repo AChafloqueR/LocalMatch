@@ -29,3 +29,58 @@
   <label style="margin:0;font-weight:500"><input type="checkbox" name="q_mand_{{ i }}" value="1" {{ 'checked' if q.mandatory }} style="width:auto"> Excluyente (si responde «No», no entra al top)</label></div>
 {% endfor %}
 <label style="font-weight:500;margin-top:16px"><input type="checkbox" name="published" value="1" {{ 'checked' if f.published }} style="width:auto;margin-right:8px">Publicar en el portal de convocatorias para que los postulantes puedan postular</label>
+
+<h2 style="margin-top:24px">Configuración avanzada del scoring <span class="hint">(opcional; valores por defecto funcionan bien)</span></h2>
+<div class="grid" style="margin-top:8px">
+  <div><label>Peso obligatorios (%)</label><input type="number" name="w_must" min="0" max="100" step="5" value="{{ f.weights.must * 100 if f.weights else 50 }}"></div>
+  <div><label>Peso deseables (%)</label><input type="number" name="w_nice" min="0" max="100" step="5" value="{{ f.weights.nice * 100 if f.weights else 15 }}"></div>
+  <div><label>Peso experiencia (%)</label><input type="number" name="w_exp" min="0" max="100" step="5" value="{{ f.weights.exp * 100 if f.weights else 20 }}"></div>
+  <div><label>Peso similitud semántica (%)</label><input type="number" name="w_sem" min="0" max="100" step="5" value="{{ f.weights.sem * 100 if f.weights else 15 }}"></div>
+</div>
+<p class="hint" id="weights-sum">La suma debe ser 100% (actual: <span id="sum-display">100</span>%)</p>
+
+<div class="grid" style="margin-top:12px">
+  <div><label>Curva de experiencia</label>
+    <select name="exp_curve">
+      <option value="lineal" {{ 'selected' if f.exp_curve == 'lineal' }}>Lineal (proporcional a años mínimos)</option>
+      <option value="sqrt" {{ 'selected' if f.exp_curve == 'sqrt' }}>Raíz cuadrada (rendimientos decrecientes suaves)</option>
+      <option value="log" {{ 'selected' if f.exp_curve == 'log' }}>Logarítmica (rendimientos decrecientes fuertes)</option>
+      <option value="step" {{ 'selected' if f.exp_curve == 'step' }}>Escalón (0 / 50% / 100% en umbrales)</option>
+    </select>
+  </div>
+</div>
+
+<div style="margin-top:16px">
+  <label>Penalizaciones (JSON, opcional)</label>
+  <textarea name="penalties_json" rows="4" style="width:100%;font-family:monospace;font-size:12px">{{ f.penalties_json or '[]' }}</textarea>
+  <p class="hint">Ejemplo: <code>[{"type": "gap_meses", "threshold": 6, "factor": 0.95}, {"type": "job_hopping", "threshold": 2, "factor": 0.9}]</code>. Tipos: gap_meses, job_hopping, overqualified, ubicacion. Factor: multiplicador (ej. 0.95 = -5%).</p>
+</div>
+
+<div style="margin-top:16px">
+  <label>Bonificaciones (JSON, opcional; tope total +15 pts)</label>
+  <textarea name="bonuses_json" rows="4" style="width:100%;font-family:monospace;font-size:12px">{{ f.bonuses_json or '[]' }}</textarea>
+  <p class="hint">Ejemplo: <code>[{"type": "certificaciones", "points": 2, "max": 6}, {"type": "idiomas", "points": 3, "max": 9}]</code>. Tipos: certificaciones, proyectos_oss, herramientas_extra, idiomas. Points por ítem, max tope por tipo.</p>
+</div>
+
+<div style="margin-top:16px">
+  <label>Instrucciones personalizadas para el agente (opcional)</label>
+  <textarea name="custom_instructions" rows="5" style="width:100%" placeholder="Ej.: Prioriza candidatos con experiencia en sector salud. Valora certificaciones cloud sobre años de experiencia. Penaliza cambios frecuentes de empleo.">{{ f.custom_instructions or '' }}</textarea>
+  <p class="hint">Estas instrucciones se pasan al modelo de lenguaje (si está configurado) para guiar la extracción de información y la explicación. El scoring (puntaje numérico) sigue siendo 100% determinista y no se ve afectado.</p>
+</div>
+
+<script>
+function updateWeightsSum() {
+  const must = parseFloat(document.querySelector('[name=w_must]')?.value) || 0;
+  const nice = parseFloat(document.querySelector('[name=w_nice]')?.value) || 0;
+  const exp = parseFloat(document.querySelector('[name=w_exp]')?.value) || 0;
+  const sem = parseFloat(document.querySelector('[name=w_sem]')?.value) || 0;
+  const sum = must + nice + exp + sem;
+  document.getElementById('sum-display').textContent = sum;
+  const el = document.getElementById('weights-sum');
+  el.style.color = sum === 100 ? 'green' : 'red';
+}
+document.querySelectorAll('[name=w_must],[name=w_nice],[name=w_exp],[name=w_sem]').forEach(input => {
+  input.addEventListener('input', updateWeightsSum);
+});
+updateWeightsSum();
+</script>

@@ -202,17 +202,42 @@ def dashboard(request: Request, user=Depends(require())):
 
 # ---------- reclutador: vacantes ----------
 def _form_values(v=None, t=None):
+    # Default scoring config
+    default_weights = {"must": 0.50, "nice": 0.15, "exp": 0.20, "sem": 0.15}
+    default_exp_curve = "lineal"
+    default_penalties = []
+    default_bonuses = []
+    
     if v is not None:
         items, qs = reqs.items_from_row(v), reqs.questions_from_row(v)
+        weights = {}
+        if v["weights_json"]:
+            try:
+                weights = json.loads(v["weights_json"])
+            except (json.JSONDecodeError, TypeError):
+                weights = default_weights
+        else:
+            weights = default_weights
+        penalties = v["penalties_json"] or json.dumps(default_penalties)
+        bonuses = v["bonuses_json"] or json.dumps(default_bonuses)
         return {"title": v["title"], "area": v["area"], "description": v["description"], "min_years": v["min_years"], "boss_id": v["boss_id"],
                 "published": bool(v["published"]), "closing_date": v["closing_date"] or "", "top_n": v["top_n"] or 5,
-                "rows": reqs.pad_rows(items), "qrows": reqs.pad_questions(qs)}
+                "rows": reqs.pad_rows(items), "qrows": reqs.pad_questions(qs),
+                "weights": weights, "exp_curve": v["exp_curve"] or default_exp_curve,
+                "penalties_json": penalties, "bonuses_json": bonuses,
+                "custom_instructions": v["custom_instructions"] or ""}
     if t is not None:
         qs = [{"text": q, "mandatory": m} for q, m in t["questions"]]
         return {"title": t["title"], "area": t["area"], "description": t["description"], "min_years": t["min_years"], "boss_id": None,
-                "published": True, "closing_date": "", "top_n": 5, "rows": reqs.pad_rows(t["items"]), "qrows": reqs.pad_questions(qs)}
+                "published": True, "closing_date": "", "top_n": 5, "rows": reqs.pad_rows(t["items"]), "qrows": reqs.pad_questions(qs),
+                "weights": default_weights, "exp_curve": default_exp_curve,
+                "penalties_json": json.dumps(default_penalties), "bonuses_json": json.dumps(default_bonuses),
+                "custom_instructions": ""}
     return {"title": "", "area": "", "description": "", "min_years": 1, "boss_id": None, "published": True, "closing_date": "", "top_n": 5,
-            "rows": reqs.pad_rows([]), "qrows": reqs.pad_questions([])}
+            "rows": reqs.pad_rows([]), "qrows": reqs.pad_questions([]),
+            "weights": default_weights, "exp_curve": default_exp_curve,
+            "penalties_json": json.dumps(default_penalties), "bonuses_json": json.dumps(default_bonuses),
+            "custom_instructions": ""}
 
 
 def _vacancy_fields(form) -> dict:
@@ -231,9 +256,49 @@ def _vacancy_fields(form) -> dict:
         raise HTTPException(400, "La fecha límite no es válida.")
     items = reqs.items_from_form(form)
     must, nice = reqs.legacy_lists(items)
+    
+    # Scoring config
+    weights = {}
+    for k in ("must", "nice", "exp", "sem"):
+        v = form.get(f"w_{k}")
+        if v:
+            try:
+                weights[k] = max(0, min(100, int(v))) / 100
+            except ValueError:
+                pass
+    # Validar suma ~100%
+    if weights and abs(sum(weights.values()) - 1.0) > 0.01:
+        raise HTTPException(400, "Los pesos deben sumar 100%.")
+    weights_json = json.dumps(weights) if weights else None
+    
+    exp_curve = form.get("exp_curve", "lineal")
+    if exp_curve not in ("lineal", "sqrt", "log", "step"):
+        exp_curve = "lineal"
+    
+    penalties_json = form.get("penalties_json")
+    if penalties_json:
+        try:
+            json.loads(penalties_json)  # validar JSON
+        except json.JSONDecodeError:
+            raise HTTPException(400, "penalties_json no es JSON válido.")
+    
+    bonuses_json = form.get("bonuses_json")
+    if bonuses_json:
+        try:
+            json.loads(bonuses_json)  # validar JSON
+        except json.JSONDecodeError:
+            raise HTTPException(400, "bonuses_json no es JSON válido.")
+    
+    custom_instructions = form.get("custom_instructions", "").strip()
+    if len(custom_instructions) > 2000:
+        raise HTTPException(400, "Instrucciones personalizadas muy largas (máx 2000 caracteres).")
+    
     return {"title": title, "area": area, "description": description, "boss_id": boss_id, "min_years": min_years, "top_n": top_n,
             "closing": closing or None, "published": 1 if form.get("published") else 0, "items": items, "must": must, "nice": nice,
-            "questions": reqs.questions_from_form(form)}
+            "questions": reqs.questions_from_form(form),
+            "weights_json": weights_json, "exp_curve": exp_curve,
+            "penalties_json": penalties_json, "bonuses_json": bonuses_json,
+            "custom_instructions": custom_instructions}
 
 
 def _bosses(db, user):
@@ -254,10 +319,11 @@ async def vacancy_create(request: Request, user=Depends(require("reclutador"))):
     with get_db() as db:
         _check_boss(db, d["boss_id"], user)
         vid = db.insert(
-            "INSERT INTO vacancies(title,area,description,must,nice,min_years,owner_id,boss_id,company_id,published,requirements_json,questions_json,closing_date,top_n)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO vacancies(title,area,description,must,nice,min_years,owner_id,boss_id,company_id,published,requirements_json,questions_json,closing_date,top_n,weights_json,exp_curve,penalties_json,bonuses_json,scoring_version,custom_instructions)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,2,?)",
             (d["title"], d["area"], d["description"], d["must"], d["nice"], d["min_years"], user["id"], d["boss_id"], user["company_id"], d["published"],
-             json.dumps(d["items"], ensure_ascii=False), json.dumps(d["questions"], ensure_ascii=False), d["closing"], d["top_n"]))
+             json.dumps(d["items"], ensure_ascii=False), json.dumps(d["questions"], ensure_ascii=False), d["closing"], d["top_n"],
+             d["weights_json"], d["exp_curve"], d["penalties_json"], d["bonuses_json"], d["custom_instructions"]))
         audit(db, user["id"], "vacante_creada", "vacante", vid, d["title"])
     return go(request, f"/vacancies/{vid}", "Convocatoria creada." + (" Ya aparece en el portal de empleos." if d["published"] else " Ahora sube los CV."))
 
@@ -276,9 +342,10 @@ async def vacancy_edit(request: Request, vid: int, user=Depends(require("recluta
     with get_db() as db:
         _own_vacancy(db, vid, user)
         _check_boss(db, d["boss_id"], user)
-        db.execute("UPDATE vacancies SET title=?,area=?,description=?,must=?,nice=?,min_years=?,boss_id=?,published=?,requirements_json=?,questions_json=?,closing_date=?,top_n=? WHERE id=?",
+        db.execute("UPDATE vacancies SET title=?,area=?,description=?,must=?,nice=?,min_years=?,boss_id=?,published=?,requirements_json=?,questions_json=?,closing_date=?,top_n=?,weights_json=?,exp_curve=?,penalties_json=?,bonuses_json=?,custom_instructions=? WHERE id=?",
                    (d["title"], d["area"], d["description"], d["must"], d["nice"], d["min_years"], d["boss_id"], d["published"],
-                    json.dumps(d["items"], ensure_ascii=False), json.dumps(d["questions"], ensure_ascii=False), d["closing"], d["top_n"], vid))
+                    json.dumps(d["items"], ensure_ascii=False), json.dumps(d["questions"], ensure_ascii=False), d["closing"], d["top_n"],
+                    d["weights_json"], d["exp_curve"], d["penalties_json"], d["bonuses_json"], d["custom_instructions"], vid))
         audit(db, user["id"], "vacante_editada", "vacante", vid, d["title"])
     return go(request, f"/vacancies/{vid}", "Convocatoria actualizada. Vuelve a ejecutar el agente para recalcular el ranking.")
 

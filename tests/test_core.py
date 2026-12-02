@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 from app.reqs import valid_phone
 from app.sus import category, sus_score
-
 STRONG = "Ana Perez\nAnalista de datos con SQL, Excel (hojas de cálculo), Power BI y Python. 4 años de experiencia en reportes de ventas.".encode()
 MEDIUM = "Luis Rojas\nAsistente con SQL y Excel. 2 años de experiencia en reportes.".encode()
 WEAK = "Carlos Medina\nContador con 8 años de experiencia en contabilidad y Word.".encode()
@@ -565,3 +564,179 @@ def test_el_jefe_ve_la_opcion_alterna_y_el_motivo(client):
     c.post("/logout"); login(c, "j@t.l")
     dash = c.get("/dashboard").text
     assert "Carlos Medina" in dash and "Opción alterna" in dash and "no cumple" in dash
+
+
+# ---------------- Scoring inteligente v2 ----------------
+def test_scoring_pesos_configurables():
+    from app.skills.score import score_candidate
+    items = [
+        {"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []},
+        {"name": "SQL", "kind": "herramienta", "weight": 3, "mandatory": True, "synonyms": []},
+        {"name": "Docker", "kind": "herramienta", "weight": 2, "mandatory": False, "synonyms": []},
+    ]
+    # Perfil que NO cumple todo: falta SQL (obligatorio) y Docker (deseable)
+    profile = {
+        "must_found": ["Python"],  # falta SQL
+        "nice_found": [],  # falta Docker
+        "years": 1.0,  # menos que min_years=2
+        "years_how": "declarada",
+        "education": "Ingeniería",
+    }
+    vac = {"items": items, "min_years": 2}
+    # Pesos default: must=0.50, nice=0.15, exp=0.20, sem=0.15
+    sc = score_candidate(vac, profile, 0.35)
+    assert sc["weights"] == {"must": 0.50, "nice": 0.15, "exp": 0.20, "sem": 0.15}
+    assert sc["parts"]["must"] == 62.5  # 1 de 2 obligatorios (pesos 5 y 3, total 8, Python=5 -> 62.5%)
+    assert sc["parts"]["nice"] == 0.0  # no Docker
+    
+    # Pesos personalizados: más peso a experiencia, menos a semántica
+    vac_custom = {**vac, "weights_json": '{"must": 0.3, "nice": 0.1, "exp": 0.5, "sem": 0.1}'}
+    sc2 = score_candidate(vac_custom, profile, 0.35)
+    assert sc2["weights"] == {"must": 0.3, "nice": 0.1, "exp": 0.5, "sem": 0.1}
+    # Con más peso a experiencia, el score debe ser diferente (experiencia baja penaliza más)
+    assert sc2["total"] != sc["total"]
+    assert sc2["total"] < sc["total"]  # más peso a exp (que es baja) -> score menor
+
+
+def test_scoring_curva_experiencia():
+    from app.skills.score import score_candidate, _apply_exp_curve
+    # Test unitario de curvas
+    assert _apply_exp_curve(0.0, "lineal") == 0.0
+    assert _apply_exp_curve(1.0, "lineal") == 1.0
+    assert _apply_exp_curve(0.5, "lineal") == 0.5
+    
+    assert _apply_exp_curve(0.25, "sqrt") == 0.5
+    assert _apply_exp_curve(1.0, "sqrt") == 1.0
+    
+    # log: log1p(9*ratio)/log(10)
+    import math
+    assert abs(_apply_exp_curve(0.0, "log") - 0.0) < 0.001
+    assert abs(_apply_exp_curve(1.0, "log") - 1.0) < 0.001
+    assert _apply_exp_curve(0.5, "log") > 0.5  # log curve es más generosa en rangos medios-altos
+    
+    assert _apply_exp_curve(0.4, "step") == 0.0
+    assert _apply_exp_curve(0.5, "step") == 0.5
+    assert _apply_exp_curve(0.9, "step") == 0.5
+    assert _apply_exp_curve(1.0, "step") == 1.0
+    
+    # Test integración con vacante
+    items = [{"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []}]
+    profile = {"must_found": ["Python"], "nice_found": [], "years": 2.0, "years_how": "declarada", "education": "Ingeniería"}
+    
+    vac_lineal = {"items": items, "min_years": 4, "exp_curve": "lineal"}
+    vac_sqrt = {"items": items, "min_years": 4, "exp_curve": "sqrt"}
+    vac_log = {"items": items, "min_years": 4, "exp_curve": "log"}
+    vac_step = {"items": items, "min_years": 4, "exp_curve": "step"}
+    
+    sc_lineal = score_candidate(vac_lineal, profile, 0.0)
+    sc_sqrt = score_candidate(vac_sqrt, profile, 0.0)
+    sc_log = score_candidate(vac_log, profile, 0.0)
+    sc_step = score_candidate(vac_step, profile, 0.0)
+    
+    # Con 2 años de 4 (ratio=0.5): lineal=0.5, sqrt≈0.707, log≈0.63, step=0.5
+    assert sc_lineal["parts"]["exp"] == 50.0
+    assert sc_sqrt["parts"]["exp"] == 70.7  # sqrt(0.5)*100
+    assert sc_step["parts"]["exp"] == 50.0
+    
+
+def test_scoring_penalizaciones():
+    from app.skills.score import score_candidate
+    items = [{"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []}]
+    profile = {"must_found": ["Python"], "nice_found": [], "years": 5.0, "years_how": "declarada", "education": "Ingeniería", "gaps_meses": 12}
+    vac = {
+        "items": items,
+        "min_years": 2,
+        "penalties_json": '[{"type": "gap_meses", "threshold": 6, "factor": 0.95}]'
+    }
+    sc = score_candidate(vac, profile, 0.35)
+    # Gap de 12 meses > threshold 6 → factor 0.95^((12-6)//6 + 1) = 0.95^2 = 0.9025
+    assert sc["penalties_applied"]
+    assert len(sc["penalties_applied"]) == 1
+    assert sc["penalties_applied"][0]["type"] == "gap_meses"
+    assert sc["score_after_penalties"] < sc["base_score"]
+
+
+def test_scoring_bonificaciones():
+    from app.skills.score import score_candidate
+    items = [
+        {"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []},
+        {"name": "Docker", "kind": "herramienta", "weight": 2, "mandatory": False, "synonyms": []},
+    ]
+    # Perfil que NO llega a 100 base: falta Docker y experiencia justa
+    profile = {
+        "must_found": ["Python"],
+        "nice_found": [],  # falta Docker
+        "years": 2.0,  # justo min_years
+        "years_how": "declarada",
+        "education": "Ingeniería",
+        "certifications": ["AWS", "Docker Certified"],
+        "languages": ["Inglés", "Francés"]
+    }
+    vac = {
+        "items": items,
+        "min_years": 2,
+        "bonuses_json": '[{"type": "certificaciones", "points": 2, "max": 6}, {"type": "idiomas", "points": 3, "max": 9}]'
+    }
+    sc = score_candidate(vac, profile, 0.35)
+    assert sc["bonuses_applied"]
+    bonus_types = {b["type"] for b in sc["bonuses_applied"]}
+    assert "certificaciones" in bonus_types
+    assert "idiomas" in bonus_types
+    assert sc["total"] > sc["base_score"]
+    assert sc["total"] <= 100.0
+
+
+def test_scoring_tope_bonificaciones():
+    from app.skills.score import score_candidate, MAX_BONUS_POINTS
+    items = [{"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []}]
+    profile = {
+        "must_found": ["Python"],
+        "nice_found": [],
+        "years": 1.0,
+        "years_how": "declarada",
+        "education": "Ingeniería",
+        "certifications": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],  # 10 certs
+    }
+    vac = {
+        "items": items,
+        "min_years": 5,
+        "bonuses_json": '[{"type": "certificaciones", "points": 5, "max": 50}]'  # 10 * 5 = 50, pero tope 15
+    }
+    sc = score_candidate(vac, profile, 0.0)
+    total_bonus = sum(b["points"] for b in sc["bonuses_applied"])
+    assert total_bonus <= MAX_BONUS_POINTS
+    assert sc["total"] <= 100.0
+    # Verificar que el bonus se redujo proporcionalmente (50 -> 15)
+    assert abs(total_bonus - MAX_BONUS_POINTS) < 0.1
+
+
+def test_scoring_explicacion_incluye_penalties_bonuses(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    from app.skills.score import score_candidate
+    from app.skills.explain import explain
+    items = [{"name": "Python", "kind": "herramienta", "weight": 5, "mandatory": True, "synonyms": []}]
+    profile = {
+        "must_found": ["Python"],
+        "nice_found": [],
+        "years": 3.0,
+        "years_how": "declarada",
+        "education": "Ingeniería",
+        "certifications": ["AWS"]
+    }
+    vac = {
+        "items": items,
+        "min_years": 2,
+        "title": "Python Developer",
+        "must_list": ["Python"],
+        "nice_list": [],
+        "penalties_json": '[{"type": "gap_meses", "threshold": 6, "factor": 0.95}]',
+        "bonuses_json": '[{"type": "certificaciones", "points": 2, "max": 6}]'
+    }
+    # Simular profile con gap para que se aplique penalización
+    profile["gaps_meses"] = 12
+    sc = score_candidate(vac, profile, 0.35)
+    explanation = explain(vac, profile, sc)
+    assert "Penalizaciones" in explanation
+    assert "Bonificaciones" in explanation
+    assert "gap_meses" in explanation
+    assert "certificaciones" in explanation
